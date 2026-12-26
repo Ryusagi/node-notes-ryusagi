@@ -31,7 +31,6 @@ const PDF_FONT_PATH = path.join(__dirname, "assets", "DejaVuSans.ttf");
 const PDF_FONT_EXISTS = fs.existsSync(PDF_FONT_PATH);
 console.log("PDF font:", PDF_FONT_PATH, "exists:", PDF_FONT_EXISTS);
 
-/* ---------- Кэш MongoDB с логированием ---------- */
 let cachedDb = null;
 async function getDb() {
   if (cachedDb) return cachedDb;
@@ -61,7 +60,6 @@ async function getDb() {
   }
 }
 
-/* ---------- Общая тестовая заметка (C1) ---------- */
 async function createStarterNote(db, username) {
   await db.collection("notes").insertOne({
     _id: nanoid(),
@@ -73,7 +71,6 @@ async function createStarterNote(db, username) {
   });
 }
 
-/* ---------- Шаблоны ---------- */
 nunjucks.configure(path.join(__dirname, "views"), {
   autoescape: true,
   express: app,
@@ -81,7 +78,6 @@ nunjucks.configure(path.join(__dirname, "views"), {
 app.set("view engine", "njk");
 app.set("trust proxy", 1);
 
-/* ---------- Middleware ---------- */
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
@@ -112,7 +108,6 @@ app.use(passport.session());
 passport.serializeUser((user, done) => done(null, user.username));
 passport.deserializeUser((username, done) => done(null, { username }));
 
-/* ---------- OAuth: Google ---------- */
 if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
   passport.use(
     new GoogleStrategy(
@@ -144,7 +139,6 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
   );
 }
 
-/* ---------- OAuth: GitHub ---------- */
 if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
   passport.use(
     new GitHubStrategy(
@@ -176,7 +170,6 @@ if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
   );
 }
 
-/* ---------- Хелперы ---------- */
 function requireAuth(req, res, next) {
   if (req.session && req.session.user) return next();
   if (req.path.startsWith("/api")) return res.status(401).json({ error: "Unauthorized" });
@@ -204,7 +197,6 @@ function makeHighlights(title, search) {
   return title.replace(re, (m) => `<mark>${m}</mark>`);
 }
 
-/* ---------- Health-check ---------- */
 app.get("/healthz", async (req, res) => {
   try {
     const db = await getDb();
@@ -216,7 +208,6 @@ app.get("/healthz", async (req, res) => {
   }
 });
 
-/* ---------- Страницы ---------- */
 app.get("/", (req, res) => {
   if (req.session.user) return res.redirect("/dashboard");
   res.render("index", { authError: null });
@@ -225,7 +216,6 @@ app.get(["/dashboard", "/dashboard/*", "/note", "/note/*"], requireAuth, (req, r
   res.render("dashboard", { user: req.session.user, username: req.session.user });
 });
 
-/* ---------- Регистрация/вход ---------- */
 app.post("/signup", async (req, res) => {
   try {
     const db = await getDb();
@@ -264,7 +254,6 @@ app.post("/login", async (req, res) => {
   }
 });
 
-/* ---------- OAuth роуты ---------- */
 app.get("/auth/google", passport.authenticate("google", { scope: ["profile", "email"] }));
 app.get("/auth/google/callback", passport.authenticate("google", { failureRedirect: "/" }), (req, res) => {
   req.session.user = req.user.username; res.redirect("/dashboard");
@@ -274,11 +263,9 @@ app.get("/auth/github/callback", passport.authenticate("github", { failureRedire
   req.session.user = req.user.username; res.redirect("/dashboard");
 });
 
-/* ---------- Логаут ---------- */
 app.post("/logout", requireAuth, (req, res) => req.session.destroy(() => res.redirect("/")));
 app.get("/logout", requireAuth, (req, res) => req.session.destroy(() => res.redirect("/")));
 
-/* ---------- API ---------- */
 app.get("/api/notes", requireAuth, async (req, res) => {
   try {
     const db = await getDb();
@@ -438,11 +425,9 @@ app.delete("/api/notes/:id", requireAuth, async (req, res) => {
   }
 });
 
-/* ---------- 404 ---------- */
 app.use("/api", (req, res) => res.status(404).json({ error: "API route not found" }));
 app.use((req, res) => res.status(404).send("404 Not Found"));
 
-/* ---------- Глобальный обработчик ошибок ---------- */
 app.use((err, req, res, next) => {
   console.error("[Express error]", err.message, err.stack);
   if (res.headersSent) return next(err);
@@ -452,7 +437,6 @@ app.use((err, req, res, next) => {
   });
 });
 
-/* ---------- Старт ---------- */
 (async () => {
   try {
     const db = await getDb();

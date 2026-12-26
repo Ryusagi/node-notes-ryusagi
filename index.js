@@ -31,17 +31,34 @@ const PDF_FONT_PATH = path.join(__dirname, "assets", "DejaVuSans.ttf");
 const PDF_FONT_EXISTS = fs.existsSync(PDF_FONT_PATH);
 console.log("PDF font:", PDF_FONT_PATH, "exists:", PDF_FONT_EXISTS);
 
-/* ---------- Кэш MongoDB ---------- */
+/* ---------- Кэш MongoDB с логированием ---------- */
 let cachedDb = null;
 async function getDb() {
   if (cachedDb) return cachedDb;
-  if (!globalThis._mongoClientPromise) {
-    const client = new MongoClient(MONGODB_URI);
-    globalThis._mongoClientPromise = client.connect();
+
+  try {
+    if (!MONGODB_URI) {
+      throw new Error("MONGODB_URI is not set in environment variables");
+    }
+
+    if (!globalThis._mongoClientPromise) {
+      console.log("[MongoDB] Connecting to:", MONGODB_URI.replace(/\/\/.*@/, "//***@"));
+      const client = new MongoClient(MONGODB_URI, {
+        serverSelectionTimeoutMS: 5000,
+      });
+      globalThis._mongoClientPromise = client.connect();
+    }
+
+    const client = await globalThis._mongoClientPromise;
+    cachedDb = client.db("skillnotes");
+    console.log("[MongoDB] Connected, db:", cachedDb.databaseName);
+    return cachedDb;
+  } catch (err) {
+    console.error("[MongoDB] Connection failed:", err.message);
+    globalThis._mongoClientPromise = null;
+    cachedDb = null;
+    throw err;
   }
-  const client = await globalThis._mongoClientPromise;
-  cachedDb = client.db("skillnotes");
-  return cachedDb;
 }
 
 /* ---------- Шаблоны ---------- */
@@ -104,7 +121,10 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
             user = { username };
           }
           done(null, { username: user.username });
-        } catch (e) { done(e, null); }
+        } catch (e) {
+          console.error("[OAuth Google] error:", e.message);
+          done(e, null);
+        }
       }
     )
   );
@@ -132,7 +152,10 @@ if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
             user = { username };
           }
           done(null, { username: user.username });
-        } catch (e) { done(e, null); }
+        } catch (e) {
+          console.error("[OAuth GitHub] error:", e.message);
+          done(e, null);
+        }
       }
     )
   );
@@ -165,6 +188,18 @@ function makeHighlights(title, search) {
   const re = new RegExp(escapeRegex(search.trim()), "ig");
   return title.replace(re, (m) => `<mark>${m}</mark>`);
 }
+
+/* ---------- Health-check ---------- */
+app.get("/healthz", async (req, res) => {
+  try {
+    const db = await getDb();
+    await db.command({ ping: 1 });
+    res.json({ status: "ok", db: "connected" });
+  } catch (err) {
+    console.error("[healthz] DB failed:", err.message);
+    res.status(500).json({ status: "error", db: "failed", error: err.message });
+  }
+});
 
 /* ---------- Страницы ---------- */
 app.get("/", (req, res) => {
@@ -255,7 +290,10 @@ app.get("/api/notes", requireAuth, async (req, res) => {
       data: items.map((n) => { const c = toClient(n); if (s) c.highlights = makeHighlights(n.title, s); return c; }),
       hasMore: pageNum * PAGE_SIZE < total,
     });
-  } catch (e) { console.error("GET /api/notes:", e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error("GET /api/notes:", e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 app.delete("/api/notes/archive/all", requireAuth, async (req, res) => {
@@ -263,7 +301,10 @@ app.delete("/api/notes/archive/all", requireAuth, async (req, res) => {
     const db = await getDb();
     await db.collection("notes").deleteMany({ userId: req.session.user, archived: true });
     res.status(204).end();
-  } catch (e) { console.error(e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 app.get("/api/notes/:id/pdf", requireAuth, async (req, res) => {
@@ -289,7 +330,7 @@ app.get("/api/notes/:id/pdf", requireAuth, async (req, res) => {
     doc.end();
   } catch (e) {
     console.error("PDF error:", e);
-    if (!res.headersSent) res.status(500).json({ error: "Internal error" }); else res.end();
+    if (!res.headersSent) res.status(500).json({ error: "Internal error", detail: e.message }); else res.end();
   }
 });
 
@@ -299,7 +340,10 @@ app.get("/api/notes/:id", requireAuth, async (req, res) => {
     const note = await db.collection("notes").findOne({ _id: req.params.id, userId: req.session.user });
     if (!note) return res.status(404).json({ error: "Note not found" });
     res.json(toClient(note));
-  } catch (e) { console.error(e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 app.post("/api/notes", requireAuth, async (req, res) => {
@@ -311,7 +355,10 @@ app.post("/api/notes", requireAuth, async (req, res) => {
     const note = { _id: nanoid(), userId: req.session.user, title, text, archived: false, createdAt: new Date() };
     await db.collection("notes").insertOne(note);
     res.status(201).json(toClient(note));
-  } catch (e) { console.error(e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 app.put("/api/notes/:id", requireAuth, async (req, res) => {
@@ -330,7 +377,10 @@ app.put("/api/notes/:id", requireAuth, async (req, res) => {
     const updated = extractDoc(result);
     if (!updated) return res.status(404).json({ error: "Note not found" });
     res.json(toClient(updated));
-  } catch (e) { console.error(e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 app.post("/api/notes/:id/archive", requireAuth, async (req, res) => {
@@ -342,7 +392,10 @@ app.post("/api/notes/:id/archive", requireAuth, async (req, res) => {
     const updated = extractDoc(result);
     if (!updated) return res.status(404).json({ error: "Note not found" });
     res.json(toClient(updated));
-  } catch (e) { console.error(e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 app.post("/api/notes/:id/restore", requireAuth, async (req, res) => {
@@ -354,7 +407,10 @@ app.post("/api/notes/:id/restore", requireAuth, async (req, res) => {
     const updated = extractDoc(result);
     if (!updated) return res.status(404).json({ error: "Note not found" });
     res.json(toClient(updated));
-  } catch (e) { console.error(e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 app.delete("/api/notes/:id", requireAuth, async (req, res) => {
@@ -365,12 +421,25 @@ app.delete("/api/notes/:id", requireAuth, async (req, res) => {
     if (!note.archived) return res.status(400).json({ error: "Сначала архивируйте заметку" });
     await db.collection("notes").deleteOne({ _id: req.params.id });
     res.status(204).end();
-  } catch (e) { console.error(e); res.status(500).json({ error: "Internal error" }); }
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Internal error", detail: e.message });
+  }
 });
 
 /* ---------- 404 ---------- */
 app.use("/api", (req, res) => res.status(404).json({ error: "API route not found" }));
 app.use((req, res) => res.status(404).send("404 Not Found"));
+
+/* ---------- Глобальный обработчик ошибок ---------- */
+app.use((err, req, res, next) => {
+  console.error("[Express error]", err.message, err.stack);
+  if (res.headersSent) return next(err);
+  res.status(500).json({
+    error: "Internal error",
+    detail: process.env.NODE_ENV === "production" ? undefined : err.message,
+  });
+});
 
 /* ---------- Старт ---------- */
 (async () => {

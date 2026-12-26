@@ -61,6 +61,18 @@ async function getDb() {
   }
 }
 
+/* ---------- Общая тестовая заметка (C1) ---------- */
+async function createStarterNote(db, username) {
+  await db.collection("notes").insertOne({
+    _id: nanoid(),
+    userId: username,
+    title: "Добро пожаловать в SkillNotes!",
+    text: "# Привет!\n\nЭто ваша первая заметка. Отредактируйте или удалите её.",
+    archived: false,
+    createdAt: new Date(),
+  });
+}
+
 /* ---------- Шаблоны ---------- */
 nunjucks.configure(path.join(__dirname, "views"), {
   autoescape: true,
@@ -79,6 +91,7 @@ app.use(
     secret: SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
+    proxy: true,
     store: MongoStore.create({
       mongoUrl: MONGODB_URI,
       dbName: "skillnotes",
@@ -96,8 +109,8 @@ app.use(
 
 app.use(passport.initialize());
 app.use(passport.session());
-passport.serializeUser((user, done) => done(null, user));
-passport.deserializeUser((user, done) => done(null, user));
+passport.serializeUser((user, done) => done(null, user.username));
+passport.deserializeUser((username, done) => done(null, { username }));
 
 /* ---------- OAuth: Google ---------- */
 if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
@@ -118,6 +131,7 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
             await db.collection("users").insertOne({
               username, passwordHash: null, provider: "google", createdAt: new Date(),
             });
+            await createStarterNote(db, username);
             user = { username };
           }
           done(null, { username: user.username });
@@ -149,6 +163,7 @@ if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
             await db.collection("users").insertOne({
               username, passwordHash: null, provider: "github", githubId: profile.id, createdAt: new Date(),
             });
+            await createStarterNote(db, username);
             user = { username };
           }
           done(null, { username: user.username });
@@ -223,11 +238,7 @@ app.post("/signup", async (req, res) => {
     if (exists) return res.render("index", { authError: "Пользователь уже существует" });
     const passwordHash = await bcrypt.hash(password, 10);
     await db.collection("users").insertOne({ username: name, passwordHash, createdAt: new Date() });
-    await db.collection("notes").insertOne({
-      _id: nanoid(), userId: name, title: "Добро пожаловать в SkillNotes!",
-      text: "# Привет!\n\nЭто ваша первая заметка. Отредактируйте или удалите её.",
-      archived: false, createdAt: new Date(),
-    });
+    await createStarterNote(db, name);
     req.session.user = name;
     res.redirect("/dashboard");
   } catch (e) {
